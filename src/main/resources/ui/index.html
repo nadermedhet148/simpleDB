@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JsonDB Web UI</title>
+    <style>
+        body { font-family: sans-serif; margin: 2rem; background: #f4f4f9; }
+        header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ccc; padding-bottom: 1rem; }
+        .container { display: grid; grid-template-columns: 250px 1fr; gap: 2rem; margin-top: 2rem; }
+        .sidebar { background: white; padding: 1rem; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        .main { background: white; padding: 1rem; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+        ul { list-style: none; padding: 0; }
+        li { padding: 0.5rem; border-bottom: 1px solid #eee; cursor: pointer; }
+        li:hover { background: #f0f0f0; }
+        button { padding: 0.5rem 1rem; cursor: pointer; }
+        pre { background: #eee; padding: 1rem; overflow: auto; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>JsonDB Dashboard</h1>
+        <div id="status">Connecting...</div>
+    </header>
+    
+    <div class="container">
+        <div class="sidebar">
+            <h3>Collections</h3>
+            <ul id="collections-list">
+                <li>Loading...</li>
+            </ul>
+            <button onclick="createCollection()">+ New Collection</button>
+        </div>
+        <div class="main">
+            <h2 id="view-title">System Metrics</h2>
+            <div id="content">
+                <pre id="metrics-output">Loading metrics...</pre>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        async function fetchCollections() {
+            const res = await fetch('/api/collections');
+            const data = await res.json();
+            const list = document.getElementById('collections-list');
+            list.innerHTML = data.map(name => `<li onclick="viewCollection('${name}')">${name}</li>`).join('');
+            document.getElementById('status').innerText = 'Cluster: Online';
+        }
+
+        async function fetchMetrics() {
+            const res = await fetch('/api/metrics');
+            const data = await res.json();
+            document.getElementById('metrics-output').innerText = JSON.stringify(data, null, 2);
+        }
+
+        async function viewCollection(name) {
+            document.getElementById('view-title').innerText = 'Collection: ' + name;
+            const res = await fetch(`/api/collections/${name}/query`, {
+                method: 'POST',
+                body: JSON.stringify({}) // find all
+            });
+            const data = await res.json();
+            document.getElementById('content').innerHTML = `
+                <h3>Documents</h3>
+                <pre>${JSON.stringify(data, null, 2)}</pre>
+            `;
+        }
+
+        function createCollection() {
+            const name = prompt('Collection name:');
+            if (!name) return;
+            fetch('/api/collections', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name, strict: false, fields: {} })
+            }).then(() => fetchCollections());
+        }
+
+        fetchCollections();
+        fetchMetrics();
+    </script>
+</body>
+</html>

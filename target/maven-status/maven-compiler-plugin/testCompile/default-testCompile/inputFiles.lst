@@ -1,0 +1,6 @@
+/home/nader/projects/simpleDB/src/test/java/jsondb/AbstractIntegrationTest.java
+/home/nader/projects/simpleDB/src/test/java/jsondb/ClusterTest.java
+/home/nader/projects/simpleDB/src/test/java/jsondb/IndexTest.java
+/home/nader/projects/simpleDB/src/test/java/jsondb/IntegrationTest.java
+/home/nader/projects/simpleDB/src/test/java/jsondb/SQLiteIntegrationTest.java
+/home/nader/projects/simpleDB/src/test/java/jsondb/WalRecoveryTest.java
