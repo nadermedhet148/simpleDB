@@ -1,0 +1,41 @@
+# ——— Build output ———
+target/
+
+# ——— IDE ———
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# ——— OS files ———
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ——— Java / Maven ———
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# ——— Runtime data ———
+data/
+*.db
+*.log
+
+# ——— RocksDB / WAL artifacts ———
+*.sst
+*.wal
+LOCK
+MANIFEST-*
+CURRENT
+OPTIONS-*
+LOG
+LOG.old.*
+
+# ——— Environment / secrets ———
+.env
+*.env
+node.json
