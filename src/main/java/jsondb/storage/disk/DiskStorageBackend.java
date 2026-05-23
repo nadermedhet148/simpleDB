@@ -220,10 +220,13 @@ public class DiskStorageBackend implements StorageBackend {
     @Override
     public java.util.Map<String, Object> getMetrics() {
         if (wal == null) return java.util.Collections.emptyMap();
-        return java.util.Map.of(
-            "lastCommittedLsn", wal.lastCommittedLsn(),
-            "walSize", wal.getLogSize()
-        );
+        java.util.Map<String, Object> m = new java.util.HashMap<>();
+        m.put("lastCommittedLsn", wal.lastCommittedLsn());
+        m.put("walSize", wal.getLogSize());
+        if (indexManager != null) {
+            m.put("indexes", indexManager.getMetrics());
+        }
+        return m;
     }
 
     // ---- Index manager init ----

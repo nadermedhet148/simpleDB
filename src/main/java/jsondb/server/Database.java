@@ -133,15 +133,27 @@ public class Database {
 
         long totalWalSize = 0;
         long totalDocs = 0;
-        for (StorageBackend backend : backends.values()) {
-            Map<String, Object> bMetrics = backend.getMetrics();
-            totalWalSize += (long) bMetrics.getOrDefault("walSize", 0L);
+        Map<String, Object> backendMetrics = new java.util.HashMap<>();
+        
+        for (Map.Entry<String, StorageBackend> entry : backends.entrySet()) {
+            String name = entry.getKey();
+            StorageBackend backend = entry.getValue();
+            Map<String, Object> bMetrics = new java.util.HashMap<>(backend.getMetrics());
+            
+            long docCount = 0;
             try {
-                totalDocs += backend.findAll().size();
+                docCount = backend.findAll().size();
+                totalDocs += docCount;
             } catch (StorageException ignored) {}
+            
+            bMetrics.put("documentCount", docCount);
+            backendMetrics.put(name, bMetrics);
+            
+            totalWalSize += (long) bMetrics.getOrDefault("walSize", 0L);
         }
         metrics.put("totalDocuments", totalDocs);
         metrics.put("totalWalSizeBytes", totalWalSize);
+        metrics.put("collectionMetrics", backendMetrics);
         return metrics;
     }
 

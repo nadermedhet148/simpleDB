@@ -45,6 +45,7 @@ public class StorageFactory {
         try (Stream<java.nio.file.Path> entries = Files.list(dataDir)) {
             return entries.filter(Files::isDirectory)
                           .map(p -> p.getFileName().toString())
+                          .filter(name -> !name.equals("hints"))
                           .collect(Collectors.toList());
         } catch (IOException e) {
             throw new StorageException("Failed to list disk collections", e);

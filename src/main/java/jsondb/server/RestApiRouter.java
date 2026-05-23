@@ -11,6 +11,9 @@ import jsondb.core.model.CollectionSchema;
 import jsondb.core.model.Document;
 import jsondb.core.model.FieldDefinition;
 import jsondb.core.model.FieldType;
+import jsondb.core.query.generator.DocumentGenerator;
+import jsondb.core.query.generator.QueryGenerator;
+import jsondb.distributed.membership.GossipMembership;
 import jsondb.storage.api.StorageException;
 
 import java.util.HashMap;
@@ -21,8 +24,12 @@ import java.util.stream.Collectors;
 import static io.javalin.apibuilder.ApiBuilder.*;
 
 public class RestApiRouter {
+    private static final QueryGenerator queryGenerator = new QueryGenerator();
+    private static final DocumentGenerator documentGenerator = new DocumentGenerator();
 
-    public static void mount(Database database) {
+    public static void mount(Database database, RequestRouter router, GossipMembership membership) {
+        get("/metrics", ctx -> getMetrics(ctx, router));
+
         path("/api", () -> {
             // Collections
             get("/collections", ctx -> listCollections(ctx, database));
@@ -39,8 +46,27 @@ public class RestApiRouter {
             });
 
             // System
-            get("/metrics", ctx -> getMetrics(ctx, database));
+            get("/metrics", ctx -> getMetrics(ctx, router));
+            get("/cluster", ctx -> getClusterStatus(ctx, membership));
+            post("/generate-query", RestApiRouter::generateQuery);
+            post("/generate-document", RestApiRouter::generateDocument);
         });
+    }
+
+    private static void getClusterStatus(Context ctx, GossipMembership membership) {
+        ctx.json(membership.getClusterState());
+    }
+
+    private static void generateDocument(Context ctx) {
+        JsonNode body = ctx.bodyAsClass(JsonNode.class);
+        String prompt = body.path("prompt").asText("");
+        ctx.json(documentGenerator.generate(prompt));
+    }
+
+    private static void generateQuery(Context ctx) {
+        JsonNode body = ctx.bodyAsClass(JsonNode.class);
+        String prompt = body.path("prompt").asText("");
+        ctx.json(queryGenerator.generate(prompt));
     }
 
     private static void listCollections(Context ctx, Database database) {
@@ -111,7 +137,7 @@ public class RestApiRouter {
         ctx.json(engine.delete(body));
     }
 
-    private static void getMetrics(Context ctx, Database database) {
-        ctx.json(database.getGlobalMetrics());
+    private static void getMetrics(Context ctx, RequestRouter router) {
+        ctx.json(router.getAggregatedMetrics());
     }
 }

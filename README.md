@@ -1,11 +1,12 @@
 # JsonDB
 
-A document-oriented JSON database built in Java with TCP and HTTP interfaces, pluggable storage backends, and a masterless distributed architecture.
+A document-oriented JSON database built from scratch in Java — single-node or fully distributed, with a TCP wire protocol, REST API, embedded Web UI, Write-Ahead Log, RocksDB field indexes, gossip membership, consistent hashing, and quorum replication.
 
 ---
 
 ## Table of Contents
 
+- [Build Roadmap](#build-roadmap)
 - [Features](#features)
 - [Requirements](#requirements)
 - [Building](#building)
@@ -20,11 +21,68 @@ A document-oriented JSON database built in Java with TCP and HTTP interfaces, pl
 - [Java Client](#java-client)
 - [Web UI](#web-ui)
 - [Storage Backends](#storage-backends)
+  - [Write Path — WAL + Index](#write-path--wal--index)
+  - [Disk Layout](#disk-layout)
 - [Distributed Cluster](#distributed-cluster)
+  - [Cluster Topology](#cluster-topology)
+  - [Consistent Hash Ring](#consistent-hash-ring)
+  - [Write Path — Quorum Replication](#write-path--quorum-replication)
+  - [Read Path — Quorum + Scatter-Gather](#read-path--quorum--scatter-gather)
+  - [Failure Detection](#failure-detection)
+  - [Hinted Handoff](#hinted-handoff)
 - [Configuration Reference](#configuration-reference)
 - [Testing](#testing)
 - [Project Structure](#project-structure)
 - [License](#license)
+
+---
+
+## Build Roadmap
+
+JsonDB was built incrementally — each phase adds one fully working layer on top of the previous one. This is the plan followed:
+
+```mermaid
+timeline
+    title JsonDB — Build Plan
+    Phase 1 : Core Engine
+            : In-memory document store
+            : TCP wire protocol (binary framing)
+            : DDL — createCollection / dropCollection
+            : DML — insert / find / update / delete
+            : Schema validation (strict + relaxed)
+            : JSON query language (filter / sort / paginate)
+    Phase 2 : Disk Storage Backend
+            : One JSON file per document
+            : Atomic rename for crash safety
+            : StorageBackend interface (pluggable)
+            : SQLite backend (alternate)
+    Phase 2.5 : Write-Ahead Log
+              : WAL append → commit → checkpoint cycle
+              : Crash recovery (WalRecovery replay on startup)
+              : LSN counter (replication cursor for Phase 4)
+    Phase 2.6 : LSM-Tree Field Indexes
+              : RocksDB per collection (one CF per field)
+              : IndexedQueryPlanner — index scan vs full scan
+              : TypedKeyEncoder for ordered range lookups
+    Phase 2.7 : Embedded Web UI
+              : Javalin HTTP server (same JVM)
+              : REST API for all DDL + DML operations
+              : React management console (query editor, metrics, cluster view)
+    Phase 3 : Distributed Clustering
+            : Consistent hash ring (MurmurHash3 + 150 vnodes)
+            : Gossip-based membership (SWIM-style failure detection)
+            : Request routing — local vs forward to owner
+            : NodeForwarder (proxy writes to remote nodes)
+    Phase 4 : Replication + Quorum
+            : Replication factor N, write quorum W, read quorum R
+            : ReplicationCoordinator (parallel writes to replicas)
+            : Last-Write-Wins conflict resolution (_version + _updatedAt)
+            : Hinted handoff (buffer writes for down nodes; replay on recovery)
+    Phase 5 : Scatter-Gather Reads
+            : Fan out find queries to all alive nodes
+            : Merge + deduplicate results by document ID
+            : LWW merge across replicas
+```
 
 ---
 
@@ -35,11 +93,11 @@ A document-oriented JSON database built in Java with TCP and HTTP interfaces, pl
 - **Update operators** — `$set`, `$unset`, `$inc`, `$push`, `$pull`
 - **Schema validation** — strict or relaxed mode; field types, required, and unique constraints
 - **Pluggable storage** — disk-based (one JSON file per document) or SQLite backend
-- **Write-Ahead Log (WAL)** — crash recovery for the disk backend
-- **LSM-tree indexes** — RocksDB-backed field indexes for fast lookups on indexed fields
+- **Write-Ahead Log (WAL)** — crash recovery; LSN cursor for replication
+- **LSM-tree indexes** — RocksDB-backed field indexes for fast lookups
 - **TCP interface** — length-prefixed binary framing with JSON payloads
 - **HTTP / REST API** — Javalin-based REST endpoint and embedded Web UI
-- **Distributed clustering** — gossip-based membership, consistent hashing, replication, and hinted handoff
+- **Distributed clustering** — gossip-based membership, consistent hashing, replication, hinted handoff
 - **Masterless architecture** — no single point of failure; any node can serve reads and writes
 - **Fat JAR packaging** — single executable JAR with all dependencies
 
@@ -98,13 +156,13 @@ This starts a server on **TCP port 5001** and **HTTP port 8080** with disk stora
 ### Example: 3-Node Cluster
 
 ```bash
-# Terminal 1
+# Terminal 1 — first node (no seeds needed)
 java -jar jsondb.jar --port 5001 --http-port 8081 --data-dir ./data1 --node-id localhost:5001
 
-# Terminal 2
+# Terminal 2 — seeds from node 1
 java -jar jsondb.jar --port 5002 --http-port 8082 --data-dir ./data2 --node-id localhost:5002 --seeds localhost:5001
 
-# Terminal 3
+# Terminal 3 — seeds from both
 java -jar jsondb.jar --port 5003 --http-port 8083 --data-dir ./data3 --node-id localhost:5003 --seeds localhost:5001,localhost:5002
 ```
 
@@ -112,49 +170,59 @@ java -jar jsondb.jar --port 5003 --http-port 8083 --data-dir ./data3 --node-id l
 
 ## Architecture Overview
 
+The system is organized into five vertical layers — each layer only talks to the one below it.
+
 ```mermaid
-graph TD
-    subgraph TCP_SERVER_LAYER["TCP Server Layer"]
-        TcpServer --> ConnectionHandler
-        ConnectionHandler --> WireCodec["WireCodec\n(frame read/write)"]
-        WireCodec --> RequestRouter
-        RequestRouter --> DDLHandler
-        RequestRouter --> DMLHandler
-    end
+block-beta
+  columns 3
 
-    subgraph HTTP_LAYER["HTTP Layer"]
-        HttpServer --> RestApiRouter
-        HttpServer --> WebUI["Web UI"]
-    end
+  block:client_row:3
+    TCP_CLIENT["TCP Client\n(JsonDbClient)"]
+    HTTP_CLIENT["HTTP Client\n(Browser / curl)"]
+    space
+  end
 
-    subgraph DISTRIBUTED_LAYER["Distributed Layer"]
-        PartitionRouter --> ConsistentHashRing
-        GossipMembership["GossipMembership\n(failure detection)"] --> ConsistentHashRing
-        PartitionRouter --> ReplicationCoordinator["ReplicationCoordinator\n(quorum write/read)"]
-        ReplicationCoordinator --> HintedHandoffStore["HintedHandoffStore\n(missed-write buffer)"]
-        ReplicationCoordinator --> NodeForwarder["NodeForwarder\n(proxy to remote node)"]
-    end
+  block:server_row:3
+    TCP_SERVER["TcpServer\n:5001\n────────────\nConnectionHandler\nWireCodec"]
+    HTTP_SERVER["HttpServer\n:8080\n────────────\nJavalin\nRestApiRouter"]
+    space
+  end
 
-    subgraph CORE_ENGINE["Core Engine"]
-        CollectionEngine --> SchemaRegistry
-        CollectionEngine --> SchemaValidator
-        CollectionEngine --> QueryParser
-        QueryParser --> QueryPlan
-        CollectionEngine --> QueryExecutor["QueryExecutor\n(filter, sort, project, paginate)"]
-    end
+  block:routing_row:3
+    REQUEST_ROUTER["RequestRouter\n────────────\nDDLHandler\nDMLHandler"]
+    space
+    space
+  end
 
-    subgraph STORAGE_LAYER["Storage Layer"]
-        StorageBackend{{"StorageBackend\n(interface)"}}
-        StorageBackend --> DiskStorageBackend["DiskStorageBackend\n(one JSON file per doc)"]
-        StorageBackend --> SQLiteStorageBackend["SQLiteStorageBackend\n(one table per collection)"]
-        IndexManager --> RocksDbFieldIndex["RocksDbFieldIndex\n(LSM-tree indexes)"]
-        WalManager --> WalRecovery["WalRecovery\n(crash recovery)"]
-    end
+  block:dist_row:3
+    GOSSIP["GossipMembership\n────────────\nheartbeat loop\nfailure detection"]
+    RING["ConsistentHashRing\n────────────\nMurmurHash3\n150 vnodes"]
+    REPLICATION["ReplicationCoordinator\n────────────\nquorum write/read\nhinted handoff"]
+  end
 
-    TCP_SERVER_LAYER --> DISTRIBUTED_LAYER
-    HTTP_LAYER --> CORE_ENGINE
-    DISTRIBUTED_LAYER --> CORE_ENGINE
-    CORE_ENGINE --> STORAGE_LAYER
+  block:engine_row:3
+    ENGINE["CollectionEngine\n────────────\nSchemaValidator\nQueryParser\nQueryExecutor\nPatchApplicator"]
+    space
+    space
+  end
+
+  block:storage_row:3
+    DISK["DiskStorageBackend\n────────────\nWalManager\nIndexManager\nRocksDB"]
+    SQLITE["SQLiteStorageBackend\n────────────\nConnectionPool\nSQLite WAL"]
+    space
+  end
+
+  TCP_CLIENT --> TCP_SERVER
+  HTTP_CLIENT --> HTTP_SERVER
+  TCP_SERVER --> REQUEST_ROUTER
+  HTTP_SERVER --> REQUEST_ROUTER
+  REQUEST_ROUTER --> GOSSIP
+  REQUEST_ROUTER --> RING
+  REQUEST_ROUTER --> REPLICATION
+  REPLICATION --> ENGINE
+  REQUEST_ROUTER --> ENGINE
+  ENGINE --> DISK
+  ENGINE --> SQLITE
 ```
 
 ---
@@ -181,17 +249,20 @@ sequenceDiagram
     participant C as Client
     participant W as WireCodec
     participant R as RequestRouter
-    participant H as DDL/DML Handler
+    participant D as DDL/DMLHandler
     participant E as CollectionEngine
+    participant S as StorageBackend
 
-    C->>W: Send frame (magic + length + JSON)
-    W->>R: Decode → Request
-    R->>H: Dispatch by op
-    H->>E: Execute operation
-    E-->>H: Result
-    H-->>R: Response
-    R-->>W: Encode → Response
-    W-->>C: Send frame (magic + length + JSON)
+    C->>+W: frame (magic + length + JSON)
+    W->>+R: decode → Request
+    R->>+D: dispatch by op
+    D->>+E: execute
+    E->>+S: read / write
+    S-->>-E: result
+    E-->>-D: InsertResult / docs / etc.
+    D-->>-R: Response
+    R-->>-W: encode
+    W-->>-C: frame (magic + length + JSON)
 ```
 
 ### Request Envelope
@@ -285,20 +356,47 @@ On error:
 
 ### Query Execution Pipeline
 
+Every `find`, `update`, and `delete` passes through the same pipeline:
+
 ```mermaid
-graph LR
-    A["Client Request"] --> B["QueryParser"]
-    B --> C["QueryPlan\n(filter + sort + pagination)"]
-    C --> D{"IndexedQueryPlanner"}
-    D -->|index available| E["Index Lookup\n(RocksDB)"]
-    D -->|no index| F["Full Scan\n(StorageBackend.findAll)"]
+flowchart LR
+    A["Client\nRequest"] --> B["QueryParser\nparse filter/sort/\nprojection/limit"]
+    B --> C["QueryPlan"]
+    C --> D{{"IndexedQueryPlanner\nindex available?"}}
+    D -- yes --> E["RocksDB\nIndex Scan"]
+    D -- no --> F["StorageBackend\nfindAll — full scan"]
     E --> G["QueryExecutor"]
     F --> G
-    G --> H["Filter"]
-    H --> I["Sort"]
-    I --> J["Paginate\n(skip + limit)"]
-    J --> K["Project\n(field selection)"]
-    K --> L["Response"]
+    G --> H["Filter\napply FilterExpression"]
+    H --> I["Sort\nComparator on field"]
+    I --> J["Paginate\nskip + limit"]
+    J --> K["Project\ninclude field list"]
+    K --> L["Response\ndocuments + count"]
+```
+
+### Filter Expression Tree
+
+Filters compose into a tree of `FilterExpression` objects:
+
+```mermaid
+classDiagram
+    class FilterExpression {
+        <<interface>>
+        +test(Document) boolean
+    }
+    FilterExpression <|-- EqFilter
+    FilterExpression <|-- ComparisonFilter
+    FilterExpression <|-- InFilter
+    FilterExpression <|-- ContainsFilter
+    FilterExpression <|-- ExistsFilter
+    FilterExpression <|-- RegexFilter
+    FilterExpression <|-- AndFilter
+    FilterExpression <|-- OrFilter
+    FilterExpression <|-- NotFilter
+
+    AndFilter --> FilterExpression : children
+    OrFilter  --> FilterExpression : children
+    NotFilter --> FilterExpression : inner
 ```
 
 ### DML Operations
@@ -426,7 +524,7 @@ import jsondb.client.JsonDbClient;
 
 try (JsonDbClient client = new JsonDbClient("localhost", 5001)) {
     // Create a collection
-    String createResp = client.send("""
+    client.send("""
         {
           "op": "createCollection",
           "collection": "users",
@@ -444,7 +542,7 @@ try (JsonDbClient client = new JsonDbClient("localhost", 5001)) {
         """);
 
     // Insert a document
-    String insertResp = client.send("""
+    client.send("""
         {
           "op": "insert",
           "collection": "users",
@@ -455,7 +553,7 @@ try (JsonDbClient client = new JsonDbClient("localhost", 5001)) {
         """);
 
     // Query documents
-    String findResp = client.send("""
+    client.send("""
         {
           "op": "find",
           "collection": "users",
@@ -473,176 +571,351 @@ try (JsonDbClient client = new JsonDbClient("localhost", 5001)) {
 
 ## Web UI
 
-An embedded web UI is available at `http://localhost:8080` (or the configured `--http-port`). It provides a browser-based interface for browsing collections and executing queries.
+An embedded web UI is available at `http://localhost:8080` (or the configured `--http-port`).
+
+```mermaid
+graph LR
+    Browser --> Javalin["Javalin HTTP Server\n:8080"]
+    Javalin --> StaticFiles["Static Files\n/ui/* (classpath)"]
+    Javalin --> API["/api/* routes"]
+    API --> RestApiRouter
+    RestApiRouter --> collections["/api/collections"]
+    RestApiRouter --> query["/api/collections/{name}/query"]
+    RestApiRouter --> docs["/api/collections/{name}/documents"]
+    RestApiRouter --> metrics["/api/metrics"]
+    RestApiRouter --> cluster["/api/cluster"]
+    RestApiRouter --> genQuery["/api/generate-query"]
+    RestApiRouter --> genDoc["/api/generate-document"]
+```
+
+Features:
+- **Query editor** — write and run JSON queries directly in the browser
+- **Collection browser** — view schemas, document counts, and metrics
+- **WAL tail** — live view of recent WAL entries per collection
+- **Metrics dashboard** — uptime, document count, WAL size
+- **Cluster view** — node list with ALIVE / SUSPECT / DEAD status and lag
 
 ---
 
 ## Storage Backends
 
+### Storage Backend Interface
+
 ```mermaid
-graph LR
-    subgraph Disk Backend
-        DiskStorage["DiskStorageBackend"] --> DocFiles["documents/<id>.json"]
-        DiskStorage --> SchemaFile["schema.json"]
-        WAL["WalManager"] --> WalLog["WAL log file"]
-        WAL --> WalRecovery["WalRecovery\n(replay on startup)"]
-        Idx["IndexManager"] --> RocksDB["RocksDbFieldIndex\n(LSM-tree)"]
-    end
-
-    subgraph SQLite Backend
-        SQLiteStorage["SQLiteStorageBackend"] --> DB[("SQLite .db file")]
-        ConnPool["ConnectionPool"] --> DB
-    end
+classDiagram
+    class StorageBackend {
+        <<interface>>
+        +open(name, config)
+        +insert(doc) String
+        +findById(id) Optional~Document~
+        +findAll() List~Document~
+        +update(id, node) boolean
+        +delete(id) boolean
+        +saveSchema(schema)
+        +loadSchema() Optional~CollectionSchema~
+        +checkpoint()
+        +getMetrics() Map
+        +getIndexManager() IndexManager
+        +close()
+        +drop()
+    }
+    StorageBackend <|.. DiskStorageBackend
+    StorageBackend <|.. SQLiteStorageBackend
+    DiskStorageBackend --> WalManager
+    DiskStorageBackend --> IndexManager
+    SQLiteStorageBackend --> ConnectionPool
 ```
 
-### Disk Backend (default)
+### Write Path — WAL + Index
 
-Each collection is stored as a directory under the data directory:
+The disk backend uses a write-ahead log to guarantee crash safety. Every mutation follows this exact order:
 
+```mermaid
+sequenceDiagram
+    participant CE as CollectionEngine
+    participant DSB as DiskStorageBackend
+    participant WAL as WalManager
+    participant FS as Filesystem
+    participant IDX as IndexManager
+
+    CE->>DSB: insert(document)
+    DSB->>WAL: append("INSERT", id, data) → LSN
+    WAL->>FS: write intent line to wal.log (fdatasync)
+    DSB->>FS: write <id>.json.tmp
+    FS->>FS: atomic rename → <id>.json
+    DSB->>WAL: commit(LSN)
+    WAL->>FS: write commit line to wal.log (fdatasync)
+    DSB->>IDX: IndexManager.onInsert(id, document)
+    IDX->>IDX: RocksDB.put(field → id)
+    DSB-->>CE: insertedId
 ```
-data/
-  users/
-    schema.json
-    documents/
-      <id>.json
-      <id>.json
-  orders/
-    schema.json
-    documents/
-      ...
+
+### WAL Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> OPEN : WalManager.init\nload existing + replay
+
+    state OPEN {
+        [*] --> IDLE
+        IDLE --> PENDING : append(op, id, data)\nassign LSN
+        PENDING --> COMMITTED : commit(LSN)\nwrite commit record
+        COMMITTED --> IDLE
+    }
+
+    OPEN --> CHECKPOINTING : checkpoint timer fires\nor WAL size > threshold
+    CHECKPOINTING --> OPEN : atomic rewrite of wal.log\n(keep pending + post-checkpoint)\nwrite checkpoint file
+
+    OPEN --> RECOVERY : crash / restart
+    RECOVERY --> OPEN : WalRecovery.replay()\nre-apply committed entries\nrebuild indexes
 ```
 
-- **Writes** use atomic rename (`<id>.json.tmp` → `<id>.json`) for crash safety
-- **WAL** (Write-Ahead Log) provides crash recovery — replays uncommitted operations on startup
-- **Indexes** — RocksDB-backed LSM-tree field indexes for fast lookups on `unique` fields
+### Disk Layout
+
+```mermaid
+graph TD
+    DATA["data/"] --> COL1["users/"]
+    DATA --> COL2["orders/"]
+    COL1 --> SCHEMA["schema.json"]
+    COL1 --> DOCS["documents/"]
+    COL1 --> WALDIR["wal/"]
+    COL1 --> IDXDIR["index/"]
+    DOCS --> DOC1["u1.json"]
+    DOCS --> DOC2["u2.json"]
+    WALDIR --> WALLOG["wal.log"]
+    WALDIR --> CHKPT["checkpoint"]
+    IDXDIR --> ROCKSDB["RocksDB instance\n(one CF per indexed field)"]
+```
 
 ### SQLite Backend
 
 Use `--storage sqlite` to store all data in SQLite databases. Each collection maps to a table. Provides transactional guarantees through SQLite's built-in WAL mode.
 
+```mermaid
+graph LR
+    SB["SQLiteStorageBackend"] --> CP["ConnectionPool\n(thread-local connections)"]
+    CP --> DB[("users.db\nSQLite WAL mode")]
+    DB --> T1["table: documents\n(id TEXT PRIMARY KEY,\n data TEXT JSON,\n created_at INTEGER)"]
+    DB --> I1["CREATE INDEX ON\njson_extract(data, '$.email')"]
+```
+
 ---
 
 ## Distributed Cluster
 
-JsonDB implements a **masterless distributed architecture** using:
+JsonDB implements a **masterless distributed architecture**: any node accepts reads and writes, routes to the correct owner, and replicates to peers.
 
-- **Gossip-based membership** — nodes discover each other and detect failures via periodic heartbeats
-- **Consistent hash ring** — documents are partitioned across nodes using consistent hashing with virtual nodes
-- **Replication** — configurable replication factor with quorum-based reads and writes
-- **Hinted handoff** — when a replica node is temporarily unavailable, writes are buffered and delivered when the node recovers
+```mermaid
+graph TB
+    subgraph Clients
+        C1["Client A"]
+        C2["Client B"]
+    end
+
+    subgraph Cluster["JsonDB Cluster"]
+        N1["Node 1\nlocalhost:5001"]
+        N2["Node 2\nlocalhost:5002"]
+        N3["Node 3\nlocalhost:5003"]
+
+        N1 <-->|gossip heartbeat| N2
+        N2 <-->|gossip heartbeat| N3
+        N3 <-->|gossip heartbeat| N1
+
+        N1 -->|"forward if not owner"| N2
+        N1 -->|"forward if not owner"| N3
+    end
+
+    C1 --> N1
+    C2 --> N3
+```
+
+### Consistent Hash Ring
+
+```mermaid
+graph TD
+    KEY["partition key\n(collection name or doc id)"] --> HASH["MurmurHash3\n128-bit → lower 64 bits"]
+    HASH --> RING{{"TreeMap ring\n(sorted by hash)"}}
+    RING --> CEIL["ceilingEntry(hash)\n→ primary node\n(wrap around if null)"]
+    CEIL --> REPLICAS["walk ring for N\ndistinct physical nodes\n→ replica set"]
+
+    subgraph "Ring Topology (150 vnodes per node)"
+        V1["vnode-1 → Node A"]
+        V2["vnode-2 → Node B"]
+        V3["vnode-3 → Node A"]
+        V4["vnode-4 → Node C"]
+        V5["vnode-5 → Node B"]
+        V1 --> V2 --> V3 --> V4 --> V5
+    end
+```
 
 ### Cluster Topology
 
 ```mermaid
-graph TD
-    Client(["Client"]) --> N1 & N2 & N3
-
-    subgraph Cluster
-        N1["Node 1\n(localhost:5001)"]
-        N2["Node 2\n(localhost:5002)"]
-        N3["Node 3\n(localhost:5003)"]
-        N1 <-->|gossip| N2
-        N2 <-->|gossip| N3
-        N3 <-->|gossip| N1
+graph LR
+    subgraph "Node lifecycle (Main.java)"
+        START["JVM starts"] --> LOAD["loadExisting()\nrestore collections"]
+        LOAD --> RING_INIT["ConsistentHashRing.addNode(self)"]
+        RING_INIT --> GOSSIP_INIT["GossipMembership.init(self)"]
+        GOSSIP_INIT --> BOOTSTRAP["bootstrap(seeds)\nsend initial gossipSync"]
+        BOOTSTRAP --> RUNNING["start TCP + HTTP\nstart gossip loops"]
+        RUNNING --> SHUTDOWN["shutdown hook\nclose DB + stop gossip"]
     end
-
-    N1 --> Ring(["Consistent Hash Ring\n(virtual nodes)"])
-    N2 --> Ring
-    N3 --> Ring
 ```
 
-### Write Path (Quorum Replication)
+### Write Path — Quorum Replication
 
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant Coord as Coordinator Node
-    participant R1 as Replica 1
+    participant Coord as Any Node (Coordinator)
+    participant Ring as ConsistentHashRing
+    participant RC as ReplicationCoordinator
+    participant R1 as Replica 1 (owner)
     participant R2 as Replica 2
     participant R3 as Replica 3
+    participant HS as HintedHandoffStore
 
-    C->>Coord: Write request
-    Coord->>Coord: Hash document ID → ring lookup
-    par Replicate to all replicas
-        Coord->>R1: Forward write
-        Coord->>R2: Forward write
-        Coord->>R3: Forward write
+    C->>Coord: insert / update / delete
+    Coord->>Ring: getReplicas(collection, RF=3)
+    Ring-->>Coord: [R1, R2, R3]
+    Coord->>RC: handleReplicatedWrite(request, replicas)
+    RC->>RC: prepareForReplication\n(set _version, _updatedAt)
+
+    par fan-out to all replicas
+        RC->>R1: forward write (self → local DMLHandler)
+        RC->>R2: forward write (TCP)
+        RC->>R3: forward write (TCP)
     end
-    R1-->>Coord: ACK
-    R2-->>Coord: ACK
-    Note over Coord: writeQuorum=2 reached
-    Coord-->>C: Success
-    R3--xCoord: Timeout (node down)
-    Note over Coord: Store hint for R3
+
+    R1-->>RC: ACK ✓
+    R2-->>RC: ACK ✓
+    Note over RC: writeQuorum=2 satisfied → return success
+    RC-->>Coord: Response OK
+    Coord-->>C: Response OK
+
+    R3--xRC: timeout (node down)
+    RC->>HS: storeHint(R3, request)
+    Note over HS: persisted to disk for later delivery
+```
+
+### Read Path — Quorum + Scatter-Gather
+
+```mermaid
+flowchart TD
+    REQ["find request"] --> HAS_ID{{"has document ID?"}}
+
+    HAS_ID -- yes --> QUORUM["Quorum Read\ngetReplicas(id, RF=3)\nask readQuorum=2 replicas"]
+    QUORUM --> MERGE_Q["LWW merge\n(highest _version wins;\ntie-break by _updatedAt)"]
+    MERGE_Q --> RESP1["Response"]
+
+    HAS_ID -- no --> SCATTER["Scatter-Gather\nfan out to all alive nodes\n(parallel CompletableFutures)"]
+    SCATTER --> WAIT["collect responses\n(5s timeout)"]
+    WAIT --> DEDUP["deduplicate by doc id\nLWW merge across replicas"]
+    DEDUP --> RESP2["Response"]
 ```
 
 ### Failure Detection
 
 ```mermaid
 stateDiagram-v2
-    [*] --> ALIVE : Node joins / heartbeat received
-    ALIVE --> SUSPECT : No heartbeat for suspectThresholdMs
-    SUSPECT --> ALIVE : Heartbeat received
-    SUSPECT --> DEAD : No heartbeat for deadThresholdMs
-    DEAD --> ALIVE : Node rejoins & heartbeat received
-    DEAD --> [*] : Removed from ring
+    [*] --> ALIVE : node joins cluster\nor first gossip received
+
+    ALIVE --> ALIVE : gossip heartbeat received\n(version advances)
+    ALIVE --> SUSPECT : silent for suspectThresholdMs\n(default 5s)
+
+    SUSPECT --> ALIVE : heartbeat resumes\n(generation ≥ current)
+    SUSPECT --> DEAD : silent for deadThresholdMs\n(default 15s)
+
+    DEAD --> ALIVE : node restarts\n(higher generation seen)\nring.addNode / hint delivery
+    DEAD --> [*] : ring.removeNode(node)
 ```
 
 | State | Description |
 |---|---|
-| **ALIVE** | Node is responding to gossip |
+| **ALIVE** | Node is responding to gossip heartbeats |
 | **SUSPECT** | No heartbeat received within `--suspect-ms` |
 | **DEAD** | No heartbeat received within `--dead-ms`; removed from hash ring |
+
+### Gossip Protocol
+
+```mermaid
+sequenceDiagram
+    participant A as Node A (self)
+    participant B as Node B
+    participant C as Node C
+
+    loop every gossipIntervalMs (1s)
+        A->>A: increment own version
+        A->>A: pick K=3 random non-DEAD peers
+        par gossip fan-out
+            A->>B: gossipSync { member table }
+            A->>C: gossipSync { member table }
+        end
+        B-->>A: ack
+        C-->>A: ack
+        B->>B: merge member table\n(higher gen/ver wins)
+        C->>C: merge member table
+    end
+
+    loop every gossipIntervalMs (failure detection)
+        A->>A: for each peer:\n  elapsed = now - lastSeen\n  if elapsed > suspectMs → SUSPECT\n  if elapsed > deadMs → DEAD
+    end
+```
+
+### Hinted Handoff
+
+```mermaid
+sequenceDiagram
+    participant W as Write coordinator
+    participant HS as HintedHandoffStore
+    participant DOWN as Down Node (R3)
+    participant GOSSIP as GossipMembership
+
+    W->>DOWN: forward write
+    DOWN--xW: connection refused
+    W->>HS: storeHint(R3, request)\n(serialized to hints/<nodeId>/*.json)
+
+    Note over DOWN: node recovers and restarts
+
+    DOWN->>GOSSIP: send gossipSync with new generation
+    GOSSIP->>GOSSIP: merge → status DEAD→ALIVE
+    GOSSIP->>W: onNodeAlive(R3) event
+    W->>HS: drainHints(R3)
+    HS-->>W: [hint1, hint2, ...]
+
+    loop for each hint
+        W->>DOWN: forward stored write
+        DOWN-->>W: ACK ✓
+    end
+```
 
 ---
 
 ## Configuration Reference
 
-All settings can be provided as command-line arguments. For cluster deployments, a `node.json` configuration file can be used:
+All settings are provided as command-line arguments. Default values cover most single-node use cases.
 
-```json
-{
-  "nodeId":     "node-1",
-  "bindHost":   "0.0.0.0",
-  "tcpPort":    5001,
-  "gossipPort": 5002,
-  "dataDir":    "/var/jsondb/data",
-  "storage":    "disk",
-
-  "server": {
-    "threadPoolSize":    32,
-    "connectionTimeout": 30000,
-    "maxPayloadBytes":   67108864
-  },
-
-  "cluster": {
-    "seeds":              ["node-2:5002", "node-3:5002"],
-    "replicationFactor":  3,
-    "writeQuorum":        2,
-    "readQuorum":         2,
-    "gossipIntervalMs":   1000,
-    "suspectThresholdMs": 5000,
-    "deadThresholdMs":    15000,
-    "virtualNodes":       150
-  }
-}
-```
-
-| Field | Default | Description |
+| Flag | Default | Description |
 |---|---|---|
-| `nodeId` | *required* | Unique identifier for this node |
-| `tcpPort` | `5001` | Port for client and inter-node TCP connections |
-| `gossipPort` | `5002` | Port for gossip heartbeat messages |
-| `storage` | `"disk"` | Storage backend: `"disk"` or `"sqlite"` |
-| `dataDir` | *required* | Root directory for data |
-| `threadPoolSize` | `32` | Max concurrent connections |
-| `replicationFactor` | `3` | Number of replicas per document |
-| `writeQuorum` | `2` | Minimum replica ACKs required for write success |
-| `readQuorum` | `2` | Number of replicas consulted on read |
-| `virtualNodes` | `150` | Virtual nodes per physical node in the hash ring |
-| `gossipIntervalMs` | `1000` | Milliseconds between gossip rounds |
-| `suspectThresholdMs` | `5000` | Milliseconds before marking a node SUSPECT |
-| `deadThresholdMs` | `15000` | Milliseconds before marking a node DEAD |
+| `--port` | `5001` | TCP port for client and inter-node connections |
+| `--http-port` | `8080` | Port for REST API and Web UI |
+| `--storage` | `disk` | Storage backend: `disk` or `sqlite` |
+| `--data-dir` | `./data` | Root directory for all data |
+| `--threads` | `32` | Max concurrent TCP connections |
+| `--node-id` | `localhost:<port>` | Cluster node identity |
+| `--seeds` | *(none)* | Comma-separated seed nodes for bootstrap |
+| `--gossip-ms` | `1000` | Milliseconds between gossip rounds |
+| `--suspect-ms` | `5000` | Silence duration before SUSPECT |
+| `--dead-ms` | `15000` | Silence duration before DEAD + ring removal |
+
+**Replication settings** (code defaults — configurable via `ReplicationCoordinator` constructor):
+
+| Setting | Default | Description |
+|---|---|---|
+| `replicationFactor` | `3` | Number of replicas per document/collection |
+| `writeQuorum` | `2` | Minimum ACKs required for write success |
+| `readQuorum` | `2` | Replicas consulted on quorum read |
+| `virtualNodes` | `150` | Virtual nodes per physical node in the ring |
 
 ---
 
@@ -666,99 +939,103 @@ Available test suites:
 | `IntegrationTest` | End-to-end tests for single-node operations |
 | `SQLiteIntegrationTest` | Integration tests for the SQLite backend |
 | `IndexTest` | Tests for RocksDB-backed field indexes |
-| `WalRecoveryTest` | WAL crash recovery tests |
+| `WalRecoveryTest` | WAL crash recovery — simulate crash, verify replay |
 | `ClusterTest` | Multi-node cluster and gossip tests |
-| `ReplicationTest` | Replication and quorum tests |
+| `ReplicationTest` | Replication and quorum write/read tests |
 
 ---
 
 ## Project Structure
 
 ```
-jsondb/
+src/main/java/jsondb/
 ├── client/
 │   └── JsonDbClient.java              TCP client library
 ├── core/
 │   ├── engine/
 │   │   ├── CollectionEngine.java       Core collection operations
-│   │   ├── CollectionIndex.java        Index management per collection
+│   │   ├── CollectionIndex.java        In-memory unique field index
 │   │   ├── InsertResult.java
 │   │   ├── UpdateResult.java
 │   │   └── DeleteResult.java
 │   ├── model/
 │   │   ├── Document.java               JSON document wrapper
 │   │   ├── CollectionSchema.java       Schema definition
-│   │   ├── FieldDefinition.java        Field type/required/unique
+│   │   ├── FieldDefinition.java        Field type / required / unique
 │   │   └── FieldType.java              Supported field types
 │   ├── query/
-│   │   ├── QueryParser.java            Parse JSON filter to plan
-│   │   ├── QueryPlan.java              Filter + sort + pagination
+│   │   ├── QueryParser.java            Parse JSON filter → QueryPlan
+│   │   ├── QueryPlan.java              Filter + sort + projection + pagination
 │   │   ├── QueryExecutor.java          Execute plan against storage
-│   │   ├── IndexedQueryPlanner.java    Optimize queries using indexes
-│   │   ├── FilterExpression.java       Filter interface
+│   │   ├── IndexedQueryPlanner.java    Optimize queries via indexes
+│   │   ├── FilterExpression.java       Filter predicate interface
 │   │   ├── ProjectionSpec.java         Field projection
 │   │   ├── SortSpec.java               Sort specification
-│   │   ├── filter/                     Filter implementations
-│   │   └── update/
-│   │       └── PatchApplicator.java    Apply $set/$unset/$inc/$push/$pull
+│   │   ├── filter/                     $eq $ne $gt $gte $lt $lte $in $nin
+│   │   │                               $contains $exists $regex $and $or $not
+│   │   ├── update/
+│   │   │   └── PatchApplicator.java    Apply $set/$unset/$inc/$push/$pull
+│   │   └── generator/
+│   │       ├── QueryGenerator.java     AI-assisted query generation
+│   │       └── DocumentGenerator.java  AI-assisted document generation
 │   └── schema/
 │       ├── SchemaRegistry.java         Schema storage and lookup
 │       ├── SchemaValidator.java        Validate docs against schema
 │       └── ValidationResult.java
 ├── distributed/
 │   ├── handler/
-│   │   └── GossipHandler.java          Handle incoming gossip messages
+│   │   └── GossipHandler.java          Handle incoming gossip frames
 │   ├── membership/
-│   │   ├── GossipMembership.java       Gossip protocol implementation
-│   │   ├── GossipMessage.java          Gossip message format
-│   │   ├── NodeAddress.java            Node host:port address
-│   │   └── NodeState.java              ALIVE / SUSPECT / DEAD
+│   │   ├── GossipMembership.java       Gossip protocol + SWIM failure detection
+│   │   ├── GossipMessage.java          Gossip wire message
+│   │   ├── NodeAddress.java            host:port address
+│   │   └── NodeState.java              ALIVE / SUSPECT / DEAD + generation/version
 │   ├── partition/
-│   │   ├── PartitionRouter.java        Route requests to correct node
-│   │   ├── NodeForwarder.java          Forward requests over TCP
-│   │   └── HintedHandoffStore.java     Buffer writes for down nodes
+│   │   ├── PartitionRouter.java        Route request to primary / replica set
+│   │   ├── NodeForwarder.java          Forward requests to remote nodes over TCP
+│   │   └── HintedHandoffStore.java     Buffer + replay missed writes
 │   ├── replication/
-│   │   └── ReplicationCoordinator.java Quorum-based replication
+│   │   └── ReplicationCoordinator.java Quorum write/read + scatter-gather
 │   └── ring/
-│       └── ConsistentHashRing.java     Consistent hash ring with vnodes
+│       └── ConsistentHashRing.java     MurmurHash3 ring with 150 vnodes
 ├── protocol/
 │   ├── codec/
 │   │   ├── Request.java                Decoded request object
 │   │   ├── RequestDecoder.java         JSON → Request
-│   │   └── Response.java               Response object
+│   │   └── Response.java               Response + error envelope
 │   └── wire/
-│       └── WireCodec.java              Binary frame read/write
+│       └── WireCodec.java              Binary frame read/write (magic + length + payload)
 ├── server/
-│   ├── Main.java                       Entry point
-│   ├── TcpServer.java                  TCP listener
-│   ├── HttpServer.java                 HTTP/REST server (Javalin)
-│   ├── ConnectionHandler.java          Per-connection loop
-│   ├── RequestRouter.java              Route to DDL/DML handlers
-│   ├── RestApiRouter.java              REST API routes
-│   ├── Database.java                   Collection manager
-│   ├── DDLHandler.java                 create/drop collection
-│   └── DMLHandler.java                 insert/find/update/delete
+│   ├── Main.java                       Entry point + startup wiring
+│   ├── TcpServer.java                  TCP listener + thread pool
+│   ├── HttpServer.java                 Javalin HTTP server + SPA fallback
+│   ├── ConnectionHandler.java          Per-connection request loop
+│   ├── RequestRouter.java              Dispatch to DDL/DML or distributed layer
+│   ├── RestApiRouter.java              REST API route definitions
+│   ├── Database.java                   Collection lifecycle + checkpoint scheduler
+│   ├── DDLHandler.java                 createCollection / dropCollection
+│   └── DMLHandler.java                 insert / find / update / delete
 └── storage/
     ├── api/
     │   ├── StorageBackend.java         Storage interface
-    │   ├── StorageConfig.java          Backend configuration
-    │   ├── StorageFactory.java         Backend factory interface
+    │   ├── StorageConfig.java          Backend configuration (path, WAL settings)
+    │   ├── StorageFactory.java         Backend factory
     │   ├── StorageException.java
     │   └── DuplicateKeyException.java
     ├── disk/
-    │   └── DiskStorageBackend.java     File-per-document storage
+    │   └── DiskStorageBackend.java     File-per-document + WAL + RocksDB indexes
     ├── sqlite/
-    │   ├── SQLiteStorageBackend.java   SQLite-based storage
-    │   └── ConnectionPool.java         SQLite connection pooling
+    │   ├── SQLiteStorageBackend.java   SQLite-based storage (one table per collection)
+    │   └── ConnectionPool.java         Thread-local SQLite connection pool
     ├── index/
-    │   ├── IndexManager.java           Manage field indexes
+    │   ├── IndexManager.java           Manage per-collection field indexes
     │   ├── FieldIndex.java             Index interface
     │   ├── RocksDbFieldIndex.java      RocksDB LSM-tree index
-    │   └── TypedKeyEncoder.java        Encode typed keys for ordering
+    │   └── TypedKeyEncoder.java        Encode typed keys for ordered range lookups
     └── wal/
-        ├── WalManager.java             Write-ahead log
-        ├── WalEntry.java               WAL log entry
-        └── WalRecovery.java            Replay WAL on startup
+        ├── WalManager.java             Write-ahead log (append/commit/checkpoint)
+        ├── WalEntry.java               WAL log entry (LSN, op, id, data, committed)
+        └── WalRecovery.java            Replay WAL on startup after crash
 ```
 
 ---

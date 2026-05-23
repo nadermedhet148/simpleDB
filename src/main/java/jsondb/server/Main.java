@@ -100,7 +100,7 @@ public class Main {
         });
 
         TcpServer     server = new TcpServer(port, threadCount, router);
-        HttpServer    httpServer = new HttpServer(httpPort, database);
+        HttpServer    httpServer = new HttpServer(httpPort, database, router, membership);
 
         // Bootstrap with seeds (before starting gossip loop so we can receive responses)
         if (seedsArg != null && !seedsArg.isBlank()) {

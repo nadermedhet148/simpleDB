@@ -111,6 +111,23 @@ public class GossipMembership {
                 .collect(Collectors.toList());
     }
 
+    public List<Map<String, Object>> getClusterState() {
+        List<Map<String, Object>> nodes = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        members.forEach((id, state) -> {
+            Map<String, Object> info = new HashMap<>();
+            info.put("id", id);
+            info.put("status", state.getStatus().name());
+            info.put("generation", state.getGeneration());
+            info.put("version", state.getVersion());
+            info.put("lastSeenMs", lastSeen.getOrDefault(id, 0L));
+            info.put("lagMs", Math.max(0, now - lastSeen.getOrDefault(id, now)));
+            info.put("isSelf", id.equals(self.id()));
+            nodes.add(info);
+        });
+        return nodes;
+    }
+
     public Map<String, NodeState> getMembersCopy() { return new HashMap<>(members); }
 
     /**

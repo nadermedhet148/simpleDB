@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jsondb.distributed.handler.GossipHandler;
 import jsondb.distributed.membership.GossipMembership;
 import jsondb.distributed.membership.NodeAddress;
+import jsondb.distributed.partition.HintedHandoffStore;
 import jsondb.distributed.partition.NodeForwarder;
 import jsondb.distributed.partition.PartitionRouter;
 import jsondb.distributed.ring.ConsistentHashRing;
@@ -214,7 +215,8 @@ class ClusterTest {
             @Override public void onNodeDead(NodeAddress node)    { ring.removeNode(node); }
         });
 
-        RequestRouter router = new RequestRouter(db, membership, partRouter, forwarder, gossipH);
+        HintedHandoffStore hintStore = new HintedHandoffStore(dataDir);
+        RequestRouter router = new RequestRouter(db, membership, partRouter, forwarder, gossipH, hintStore);
         TcpServer     server = new TcpServer(port, 4, router);
         server.start();
         membership.start();

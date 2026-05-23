@@ -120,8 +120,9 @@ public class ReplicationCoordinator {
                 Response resp = future.get(5, TimeUnit.SECONDS);
                 if (resp != null && resp.decoded().isOk()) {
                     JsonNode body = resp.decoded().getBody();
-                    if (body != null && body.isArray()) {
-                        for (JsonNode doc : body) allDocs.add(doc);
+                    JsonNode docs = body.get("documents");
+                    if (docs != null && docs.isArray()) {
+                        for (JsonNode doc : docs) allDocs.add(doc);
                     }
                 }
             } catch (Exception e) {
@@ -144,12 +145,20 @@ public class ReplicationCoordinator {
             // For now, we return the merged deduplicated list
             ArrayNode array = MAPPER.createArrayNode();
             merged.forEach(array::add);
-            return Response.ok(request.getRequestId(), array);
+            
+            ObjectNode responseBody = MAPPER.createObjectNode();
+            responseBody.set("documents", array);
+            responseBody.put("count", merged.size());
+            return Response.ok(request.getRequestId(), responseBody);
         }
 
         ArrayNode array = MAPPER.createArrayNode();
         allDocs.forEach(array::add);
-        return Response.ok(request.getRequestId(), array);
+        
+        ObjectNode responseBody = MAPPER.createObjectNode();
+        responseBody.set("documents", array);
+        responseBody.put("count", allDocs.size());
+        return Response.ok(request.getRequestId(), responseBody);
     }
 
     private Request prepareForReplication(Request request) {

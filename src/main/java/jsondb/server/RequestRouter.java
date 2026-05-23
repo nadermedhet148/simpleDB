@@ -47,6 +47,7 @@ public class RequestRouter {
     private final GossipMembership membership;    // null in single-node mode
     private final PartitionRouter  partitionRouter; // null in single-node mode
     private final NodeForwarder    forwarder;       // null in single-node mode
+    private final HintedHandoffStore hintStore;     // null in single-node mode
     private final ReplicationCoordinator replication; // null in single-node mode
 
     /** Bounded executor for fire-and-forget DDL broadcast — must not block client threads. */
@@ -73,6 +74,7 @@ public class RequestRouter {
         this.partitionRouter = partitionRouter;
         this.forwarder       = forwarder;
         this.gossipHandler   = gossipHandler;
+        this.hintStore       = hintStore;
         
         if (partitionRouter != null && hintStore != null) {
             this.replication = new ReplicationCoordinator(partitionRouter, forwarder, hintStore, this.dml, membership);
@@ -117,15 +119,10 @@ public class RequestRouter {
 
         // 5. System metrics
         if (SYSTEM_OPS.contains(op)) {
-            Map<String, Object> metrics = db.getGlobalMetrics();
-            if (membership != null) {
-                metrics.put("clusterSize", membership.getAliveNodes().size() + 1); // self included if not in alive
-                metrics.put("liveNodes", membership.getAliveNodes().size());
-            }
-            return Response.ok(request.getRequestId(), metrics);
+            return Response.ok(request.getRequestId(), getAggregatedMetrics());
         }
 
-        // 5. Replicated DML
+        // 6. Replicated DML
         if (!request.isForwarded() && replication != null) {
             if (WRITE_OPS.contains(op)) {
                 return replication.handleReplicatedWrite(request);
@@ -142,6 +139,20 @@ public class RequestRouter {
         if (replication != null) {
             replication.deliverHints(node);
         }
+    }
+
+    /** Returns all system and cluster metrics. */
+    public Map<String, Object> getAggregatedMetrics() {
+        Map<String, Object> metrics = db.getGlobalMetrics();
+        if (membership != null) {
+            metrics.put("clusterSize", membership.getAliveNodes().size());
+            metrics.put("liveNodes", membership.getAliveNodes().size());
+            metrics.put("self", membership.getSelf().id());
+        }
+        if (hintStore != null) {
+            metrics.put("replicationLag", hintStore.getMetrics());
+        }
+        return metrics;
     }
 
     // ---- Helpers ----

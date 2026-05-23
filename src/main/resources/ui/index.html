@@ -3,68 +3,705 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>JsonDB Web UI</title>
+    <title>JsonDB Admin</title>
     <style>
-        body { font-family: sans-serif; margin: 2rem; background: #f4f4f9; }
-        header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #ccc; padding-bottom: 1rem; }
-        .container { display: grid; grid-template-columns: 250px 1fr; gap: 2rem; margin-top: 2rem; }
-        .sidebar { background: white; padding: 1rem; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        .main { background: white; padding: 1rem; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        ul { list-style: none; padding: 0; }
-        li { padding: 0.5rem; border-bottom: 1px solid #eee; cursor: pointer; }
-        li:hover { background: #f0f0f0; }
-        button { padding: 0.5rem 1rem; cursor: pointer; }
-        pre { background: #eee; padding: 1rem; overflow: auto; }
+        :root {
+            --primary: #2563eb;
+            --primary-hover: #1d4ed8;
+            --bg: #f8fafc;
+            --card: #ffffff;
+            --text: #1e293b;
+            --border: #e2e8f0;
+            --code-bg: #1e1e1e;
+            --code-text: #d4d4d4;
+        }
+
+        body {
+            font-family: 'Inter', system-ui, -apple-system, sans-serif;
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            display: flex;
+            height: 100vh;
+        }
+
+        /* Sidebar */
+        .sidebar {
+            width: 280px;
+            background: var(--card);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+        }
+
+        .sidebar-header {
+            padding: 1.5rem;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .sidebar-header h1 {
+            font-size: 1.25rem;
+            margin: 0;
+            color: var(--primary);
+        }
+
+        .collections-nav {
+            flex: 1;
+            overflow-y: auto;
+            padding: 1rem;
+        }
+
+        .collections-nav h3 {
+            font-size: 0.75rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #64748b;
+            margin-bottom: 0.75rem;
+        }
+
+        .collections-list {
+            list-style: none;
+            padding: 0;
+            margin: 0;
+        }
+
+        .collection-item {
+            padding: 0.625rem 0.875rem;
+            border-radius: 0.5rem;
+            cursor: pointer;
+            margin-bottom: 0.25rem;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            font-size: 0.9375rem;
+        }
+
+        .collection-item:hover {
+            background: #f1f5f9;
+        }
+
+        .collection-item.active {
+            background: #eff6ff;
+            color: var(--primary);
+            font-weight: 500;
+        }
+
+        .sidebar-footer {
+            padding: 1rem;
+            border-top: 1px solid var(--border);
+        }
+
+        .btn-new {
+            width: 100%;
+            padding: 0.625rem;
+            background: var(--primary);
+            color: white;
+            border: none;
+            border-radius: 0.5rem;
+            font-weight: 500;
+            cursor: pointer;
+        }
+
+        /* Main Content */
+        .main {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .top-bar {
+            padding: 0.75rem 1.5rem;
+            background: var(--card);
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .cluster-status {
+            font-size: 0.875rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #10b981;
+        }
+
+        .content-area {
+            flex: 1;
+            padding: 1.5rem;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 1.5rem;
+        }
+
+        .card {
+            background: var(--card);
+            border-radius: 0.75rem;
+            border: 1px solid var(--border);
+            box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+            padding: 1.25rem;
+        }
+
+        .card-title {
+            margin-top: 0;
+            margin-bottom: 1rem;
+            font-size: 1.125rem;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        /* Query Editor */
+        .query-editor {
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+
+        textarea {
+            width: 100%;
+            height: 180px;
+            font-family: 'JetBrains Mono', 'Fira Code', monospace;
+            font-size: 0.875rem;
+            padding: 1rem;
+            border-radius: 0.5rem;
+            border: 1px solid var(--border);
+            background: #fafafa;
+            resize: vertical;
+            box-sizing: border-box;
+        }
+
+        textarea:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+        }
+
+        .editor-actions {
+            display: flex;
+            gap: 0.5rem;
+        }
+
+        .btn {
+            padding: 0.5rem 1rem;
+            border-radius: 0.375rem;
+            font-size: 0.875rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: 1px solid var(--border);
+            background: white;
+        }
+
+        .btn-primary {
+            background: var(--primary);
+            color: white;
+            border: none;
+        }
+
+        .btn-primary:hover {
+            background: var(--primary-hover);
+        }
+
+        .btn:hover:not(.btn-primary) {
+            background: #f8fafc;
+        }
+
+        /* Results */
+        .results-header {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 0.75rem;
+            font-size: 0.875rem;
+            color: #64748b;
+        }
+
+        pre {
+            margin: 0;
+            padding: 1rem;
+            background: #f1f5f9;
+            border-radius: 0.5rem;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.875rem;
+            overflow-x: auto;
+            max-height: 500px;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 3rem;
+            color: #94a3b8;
+        }
+
+        /* Metrics */
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 1rem;
+        }
+
+        .metric-card {
+            padding: 1rem;
+            background: #f8fafc;
+            border-radius: 0.5rem;
+            border: 1px solid var(--border);
+        }
+
+        .metric-value {
+            font-size: 1.5rem;
+            font-weight: 600;
+            color: var(--primary);
+        }
+
+        .metric-label {
+            font-size: 0.75rem;
+            color: #64748b;
+            text-transform: uppercase;
+        }
+        .badge {
+            display: inline-block;
+            padding: 0.125rem 0.375rem;
+            font-size: 0.75rem;
+            font-weight: 500;
+            border-radius: 0.25rem;
+            background: #e2e8f0;
+            color: #475569;
+            margin-left: 0.5rem;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.875rem;
+        }
+
+        th {
+            text-align: left;
+            padding: 0.75rem;
+            border-bottom: 2px solid var(--border);
+            color: #64748b;
+            font-weight: 600;
+            text-transform: uppercase;
+            font-size: 0.75rem;
+        }
+
+        td {
+            padding: 0.75rem;
+            border-bottom: 1px solid var(--border);
+        }
     </style>
 </head>
 <body>
-    <header>
-        <h1>JsonDB Dashboard</h1>
-        <div id="status">Connecting...</div>
-    </header>
-    
-    <div class="container">
-        <div class="sidebar">
-            <h3>Collections</h3>
-            <ul id="collections-list">
-                <li>Loading...</li>
-            </ul>
-            <button onclick="createCollection()">+ New Collection</button>
+    <div class="sidebar">
+        <div class="sidebar-header">
+            <h1 onclick="showDashboard()" style="cursor: pointer">JsonDB</h1>
         </div>
-        <div class="main">
-            <h2 id="view-title">System Metrics</h2>
-            <div id="content">
-                <pre id="metrics-output">Loading metrics...</pre>
+        <div class="collections-nav">
+            <div class="collection-item active" id="nav-dashboard" onclick="showDashboard()">
+                <span style="margin-right: 0.5rem">📊</span> Dashboard
+            </div>
+            <h3 style="margin-top: 1.5rem">Collections</h3>
+            <ul class="collections-list" id="collections-list">
+                <li class="empty-state">Loading...</li>
+            </ul>
+        </div>
+        <div class="sidebar-footer">
+            <button class="btn-new" onclick="createCollection()">+ New Collection</button>
+        </div>
+    </div>
+
+    <div class="main">
+        <div class="top-bar">
+            <div id="view-indicator" style="font-weight: 500;">System Dashboard</div>
+            <div class="cluster-status">
+                <div class="status-dot"></div>
+                <span id="status-text">Cluster: Online</span>
+            </div>
+        </div>
+
+        <div class="content-area">
+            <div id="dashboard-view">
+                <div class="card">
+                    <h2 class="card-title">Cluster Metrics</h2>
+                    <div class="metrics-grid" id="metrics-container">
+                        <div class="empty-state">Loading metrics...</div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h2 class="card-title">Cluster Nodes</h2>
+                    <div style="overflow-x: auto;">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Node ID</th>
+                                    <th>Status</th>
+                                    <th>Gen</th>
+                                    <th>Ver</th>
+                                    <th>Lag</th>
+                                </tr>
+                            </thead>
+                            <tbody id="cluster-nodes-body">
+                                <tr><td colspan="5" class="empty-state">Loading nodes...</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div id="collection-view" style="display: none;">
+                <div class="card">
+                    <h2 class="card-title">Quick Insert</h2>
+                    <div class="query-editor">
+                        <div style="display: flex; gap: 0.5rem;">
+                            <input type="text" id="quick-insert-input" placeholder="e.g., 'name: John, age: 30, active: true'" 
+                                   style="flex: 1; padding: 0.625rem; border-radius: 0.5rem; border: 1px solid var(--border);">
+                            <button class="btn btn-primary" onclick="quickInsert()">Insert</button>
+                        </div>
+                        <p style="font-size: 0.75rem; color: #64748b; margin: 0;">
+                            Simple key:value pairs. JSON will be auto-generated and inserted.
+                        </p>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h2 class="card-title">Auto-Generate Query</h2>
+                    <div class="query-editor">
+                        <div style="display: flex; gap: 0.5rem;">
+                            <input type="text" id="auto-query-input" placeholder="e.g., 'find users where age > 20 and sort by name'" 
+                                   style="flex: 1; padding: 0.625rem; border-radius: 0.5rem; border: 1px solid var(--border);">
+                            <button class="btn btn-primary" onclick="generateQuery()">Generate</button>
+                        </div>
+                        <p style="font-size: 0.75rem; color: #64748b; margin: 0;">
+                            Try: "limit 5", "sort by age desc", "status is active", "age > 18"
+                        </p>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-title">
+                        <span>Query / Insert</span>
+                        <div class="editor-actions">
+                            <button class="btn" style="background: #10b981; color: white;" onclick="prepareInsert()">+ New Document</button>
+                            <button class="btn" onclick="setQueryTemplate('find_all')">Find All</button>
+                            <button class="btn" onclick="setQueryTemplate('filter')">Filter</button>
+                            <button class="btn" onclick="setQueryTemplate('sort')">Sort & Limit</button>
+                        </div>
+                    </div>
+                    <div class="query-editor">
+                        <textarea id="query-input" placeholder='{ "filter": {} }'></textarea>
+                        <div class="editor-actions">
+                            <button class="btn btn-primary" onclick="runQuery()">Run Query</button>
+                            <button class="btn btn-primary" style="background: #10b981;" onclick="insertDocument()">Insert Document</button>
+                            <button class="btn" onclick="formatJson()">Format</button>
+                            <button class="btn" onclick="clearQuery()">Clear</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <h2 class="card-title">Results</h2>
+                    <div id="results-area">
+                        <div class="results-header">
+                            <span id="results-count">0 documents found</span>
+                            <span id="execution-time"></span>
+                        </div>
+                        <pre id="results-output">No results yet. Run a query to see data.</pre>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
 
     <script>
+        let currentCollection = null;
+
         async function fetchCollections() {
-            const res = await fetch('/api/collections');
-            const data = await res.json();
-            const list = document.getElementById('collections-list');
-            list.innerHTML = data.map(name => `<li onclick="viewCollection('${name}')">${name}</li>`).join('');
-            document.getElementById('status').innerText = 'Cluster: Online';
+            try {
+                const res = await fetch('/api/collections');
+                const data = await res.json();
+                const list = document.getElementById('collections-list');
+                list.innerHTML = data.map(name => `
+                    <li class="collection-item ${currentCollection === name ? 'active' : ''}" data-name="${name}" onclick="selectCollection('${name}')">
+                        <span style="margin-right: 0.5rem">📁</span> ${name}
+                    </li>
+                `).join('');
+                if (data.length === 0) {
+                    list.innerHTML = '<li class="empty-state">No collections found</li>';
+                }
+            } catch (e) {
+                console.error(e);
+            }
         }
 
         async function fetchMetrics() {
-            const res = await fetch('/api/metrics');
-            const data = await res.json();
-            document.getElementById('metrics-output').innerText = JSON.stringify(data, null, 2);
+            try {
+                // 1. Fetch Metrics
+                const res = await fetch('/api/metrics');
+                const data = await res.json();
+                const container = document.getElementById('metrics-container');
+                
+                let html = '';
+                const fmt = v => {
+                    if (typeof v !== 'number') return v;
+                    if (v > 1000000) return (v / 1000000).toFixed(1) + 'M';
+                    if (v > 1000) return (v / 1000).toFixed(1) + 'K';
+                    return v;
+                };
+
+                for (const [key, value] of Object.entries(data)) {
+                    if (key === 'collectionMetrics') {
+                        for (const [name, coll] of Object.entries(value)) {
+                            html += `
+                                <div class="metric-card">
+                                    <div class="metric-label">COLL: ${name.toUpperCase()}</div>
+                                    <div class="metric-value">${fmt(coll.documentCount || 0)}</div>
+                                    <div class="metric-label" style="font-size: 0.6rem">DOCUMENTS</div>
+                                </div>
+                            `;
+                        }
+                        continue;
+                    }
+                    if (key === 'replicationLag') {
+                        html += `
+                            <div class="metric-card" style="border-left: 4px solid ${value.totalPendingHints > 0 ? '#f59e0b' : '#10b981'}">
+                                <div class="metric-label">REPL LAG (HINTS)</div>
+                                <div class="metric-value">${fmt(value.totalPendingHints || 0)}</div>
+                            </div>
+                        `;
+                        continue;
+                    }
+                    if (typeof value === 'object' && value !== null) continue;
+
+                    html += `
+                        <div class="metric-card">
+                            <div class="metric-label">${key.replace(/([A-Z])/g, ' $1').toUpperCase()}</div>
+                            <div class="metric-value">${fmt(value)}</div>
+                        </div>
+                    `;
+                }
+                container.innerHTML = html || '<div class="empty-state">No metrics available</div>';
+
+                // 2. Fetch Cluster Status
+                const clusterRes = await fetch('/api/cluster');
+                const clusterData = await clusterRes.json();
+                const clusterBody = document.getElementById('cluster-nodes-body');
+                
+                clusterBody.innerHTML = clusterData.map(node => `
+                    <tr>
+                        <td style="font-weight: 500;">
+                            ${node.id} ${node.isSelf ? '<span class="badge">self</span>' : ''}
+                        </td>
+                        <td>
+                            <span class="status-dot" style="background: ${getStatusColor(node.status)}; margin-right: 0.5rem;"></span>
+                            ${node.status}
+                        </td>
+                        <td>${node.generation}</td>
+                        <td>${node.version}</td>
+                        <td style="color: ${node.lagMs > 5000 ? '#ef4444' : '#64748b'}">
+                            ${node.lagMs}ms
+                        </td>
+                    </tr>
+                `).join('');
+
+                // 3. Update top-bar status
+                const aliveCount = clusterData.filter(n => n.status === 'ALIVE').length;
+                document.getElementById('status-text').innerText = `Cluster: ${aliveCount}/${clusterData.length} Online`;
+                document.querySelector('.status-dot').style.background = aliveCount === clusterData.length ? '#10b981' : '#f59e0b';
+
+            } catch (e) {
+                console.error('Error fetching metrics:', e);
+            }
         }
 
-        async function viewCollection(name) {
-            document.getElementById('view-title').innerText = 'Collection: ' + name;
-            const res = await fetch(`/api/collections/${name}/query`, {
-                method: 'POST',
-                body: JSON.stringify({}) // find all
+        function getStatusColor(status) {
+            switch (status) {
+                case 'ALIVE': return '#10b981';
+                case 'SUSPECT': return '#f59e0b';
+                case 'DEAD': return '#ef4444';
+                default: return '#64748b';
+            }
+        }
+
+        function showDashboard() {
+            currentCollection = null;
+            document.getElementById('view-indicator').innerText = 'System Dashboard';
+            document.getElementById('dashboard-view').style.display = 'block';
+            document.getElementById('collection-view').style.display = 'none';
+            document.querySelectorAll('.collection-item').forEach(el => el.classList.remove('active'));
+            document.getElementById('nav-dashboard').classList.add('active');
+            fetchMetrics();
+        }
+
+        function selectCollection(name) {
+            currentCollection = name;
+            document.getElementById('view-indicator').innerText = 'Collection: ' + name;
+            document.getElementById('dashboard-view').style.display = 'none';
+            document.getElementById('collection-view').style.display = 'block';
+            
+            // Highlight active item
+            document.querySelectorAll('.collection-item').forEach(el => {
+                el.classList.toggle('active', el.getAttribute('data-name') === name);
             });
-            const data = await res.json();
-            document.getElementById('content').innerHTML = `
-                <h3>Documents</h3>
-                <pre>${JSON.stringify(data, null, 2)}</pre>
-            `;
+            document.getElementById('nav-dashboard').classList.remove('active');
+
+            // Set default query if empty
+            if (!document.getElementById('query-input').value) {
+                setQueryTemplate('find_all');
+            }
+            runQuery();
+        }
+
+        function setQueryTemplate(type) {
+            const templates = {
+                find_all: '{\n  "filter": {},\n  "limit": 50\n}',
+                filter: '{\n  "filter": {\n    "field_name": "value"\n  }\n}',
+                sort: '{\n  "filter": {},\n  "sort": {\n    "field": "id",\n    "direction": "desc"\n  },\n  "limit": 10\n}'
+            };
+            document.getElementById('query-input').value = templates[type] || '';
+        }
+
+        function prepareInsert() {
+            const el = document.getElementById('query-input');
+            el.value = '{\n  "id": ' + Math.floor(Math.random() * 1000) + ',\n  "name": "New Document",\n  "status": "active"\n}';
+            el.focus();
+            el.closest('.card').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        async function generateQuery() {
+            const prompt = document.getElementById('auto-query-input').value;
+            if (!prompt) return;
+
+            try {
+                const res = await fetch('/api/generate-query', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ prompt })
+                });
+                const data = await res.json();
+                document.getElementById('query-input').value = JSON.stringify(data, null, 2);
+            } catch (e) {
+                alert('Error generating query: ' + e.message);
+            }
+        }
+
+        async function quickInsert() {
+            if (!currentCollection) return;
+            const prompt = document.getElementById('quick-insert-input').value;
+            if (!prompt) return;
+
+            try {
+                // 1. Generate JSON from prompt
+                const genRes = await fetch('/api/generate-document', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ prompt })
+                });
+                const doc = await genRes.json();
+
+                // 2. Insert the document
+                const insRes = await fetch(`/api/collections/${currentCollection}/documents`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(doc)
+                });
+                
+                if (insRes.ok) {
+                    document.getElementById('quick-insert-input').value = '';
+                    runQuery(); // Refresh results
+                    alert('Document inserted successfully!');
+                } else {
+                    const error = await insRes.json();
+                    alert('Error inserting document: ' + (error.message || insRes.statusText));
+                }
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
+
+        async function insertDocument() {
+            if (!currentCollection) return;
+            const text = document.getElementById('query-input').value;
+            let doc;
+            try {
+                doc = JSON.parse(text);
+            } catch (e) {
+                alert('Invalid JSON: ' + e.message);
+                return;
+            }
+
+            try {
+                const res = await fetch(`/api/collections/${currentCollection}/documents`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(doc)
+                });
+                if (res.ok) {
+                    alert('Document inserted successfully!');
+                    runQuery();
+                } else {
+                    const error = await res.json();
+                    alert('Error inserting document: ' + (error.message || res.statusText));
+                }
+            } catch (e) {
+                alert('Error: ' + e.message);
+            }
+        }
+
+        async function runQuery() {
+            if (!currentCollection) return;
+            
+            const queryText = document.getElementById('query-input').value;
+            let queryBody;
+            try {
+                queryBody = JSON.parse(queryText || '{}');
+            } catch (e) {
+                alert('Invalid JSON in query editor: ' + e.message);
+                return;
+            }
+
+            const startTime = performance.now();
+            document.getElementById('results-output').innerText = 'Executing query...';
+
+            try {
+                const res = await fetch(`/api/collections/${currentCollection}/query`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(queryBody)
+                });
+                const data = await res.json();
+                const endTime = performance.now();
+                
+                document.getElementById('results-count').innerText = `${data.length} documents found`;
+                document.getElementById('execution-time').innerText = `${(endTime - startTime).toFixed(2)} ms`;
+                document.getElementById('results-output').innerText = JSON.stringify(data, null, 2);
+            } catch (e) {
+                document.getElementById('results-output').innerText = 'Error: ' + e.message;
+            }
+        }
+
+        function formatJson() {
+            const el = document.getElementById('query-input');
+            try {
+                el.value = JSON.stringify(JSON.parse(el.value), null, 2);
+            } catch (e) {
+                alert('Invalid JSON: ' + e.message);
+            }
+        }
+
+        function clearQuery() {
+            document.getElementById('query-input').value = '{\n  "filter": {}\n}';
         }
 
         function createCollection() {
@@ -74,11 +711,16 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ name, strict: false, fields: {} })
-            }).then(() => fetchCollections());
+            }).then(() => {
+                fetchCollections();
+                selectCollection(name);
+            });
         }
 
+        // Initialize
         fetchCollections();
         fetchMetrics();
+        setInterval(fetchMetrics, 5000);
     </script>
 </body>
 </html>

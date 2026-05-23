@@ -1,0 +1,52 @@
+services:
+  jsondb-1:
+    build: .
+    container_name: jsondb-1
+    command: ["--node-id", "jsondb-1:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data"]
+    ports:
+      - "5001:5001"
+      - "8081:8080"
+    volumes:
+      - jsondb-data-1:/app/data
+    restart: unless-stopped
+    networks:
+      - jsondb-net
+
+  jsondb-2:
+    build: .
+    container_name: jsondb-2
+    command: ["--node-id", "jsondb-2:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data", "--seeds", "jsondb-1:5001"]
+    ports:
+      - "5002:5001"
+      - "8082:8080"
+    volumes:
+      - jsondb-data-2:/app/data
+    restart: unless-stopped
+    networks:
+      - jsondb-net
+    depends_on:
+      - jsondb-1
+
+  jsondb-3:
+    build: .
+    container_name: jsondb-3
+    command: ["--node-id", "jsondb-3:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data", "--seeds", "jsondb-1:5001"]
+    ports:
+      - "5003:5001"
+      - "8083:8080"
+    volumes:
+      - jsondb-data-3:/app/data
+    restart: unless-stopped
+    networks:
+      - jsondb-net
+    depends_on:
+      - jsondb-1
+
+networks:
+  jsondb-net:
+    driver: bridge
+
+volumes:
+  jsondb-data-1:
+  jsondb-data-2:
+  jsondb-data-3:

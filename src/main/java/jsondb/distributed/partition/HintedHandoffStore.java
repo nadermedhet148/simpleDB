@@ -32,6 +32,31 @@ public class HintedHandoffStore {
             LOG.severe("Failed to create hints directory: " + e.getMessage());
         }
     }
+    
+    /**
+     * Returns metrics about pending hints.
+     */
+    public synchronized java.util.Map<String, Object> getMetrics() {
+        java.util.Map<String, Object> metrics = new java.util.HashMap<>();
+        long totalHints = 0;
+        java.util.Map<String, Long> perNode = new java.util.HashMap<>();
+
+        File[] nodeDirs = basePath.toFile().listFiles(File::isDirectory);
+        if (nodeDirs != null) {
+            for (File nodeDir : nodeDirs) {
+                File[] hintFiles = nodeDir.listFiles((dir, name) -> name.endsWith(".json"));
+                if (hintFiles != null) {
+                    long count = hintFiles.length;
+                    perNode.put(nodeDir.getName(), count);
+                    totalHints += count;
+                }
+            }
+        }
+        
+        metrics.put("totalPendingHints", totalHints);
+        metrics.put("pendingHintsPerNode", perNode);
+        return metrics;
+    }
 
     /**
      * Stores a failed write request for a specific target node.

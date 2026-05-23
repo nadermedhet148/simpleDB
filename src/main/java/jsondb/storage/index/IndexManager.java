@@ -101,6 +101,24 @@ public class IndexManager implements AutoCloseable {
     public boolean needsRebuild() { return needsRebuild; }
 
     public CollectionSchema getSchema() { return schema; }
+    
+    public Map<String, Object> getMetrics() {
+        Map<String, Object> m = new HashMap<>();
+        m.put("collection", schema.getCollectionName());
+        m.put("indexCount", indexes.size());
+        m.put("indexedFields", new ArrayList<>(indexes.keySet()));
+        
+        Map<String, Object> detail = new HashMap<>();
+        for (Map.Entry<String, RocksDbFieldIndex> e : indexes.entrySet()) {
+            Map<String, Object> idxM = new HashMap<>();
+            idxM.put("fieldName", e.getKey());
+            // RocksDB CF metrics could be added here if needed
+            detail.put(e.getKey(), idxM);
+        }
+        m.put("details", detail);
+        
+        return m;
+    }
 
     /** Returns the {@link FieldIndex} for {@code fieldName}, or empty if not indexed. */
     public Optional<FieldIndex> indexFor(String fieldName) {
