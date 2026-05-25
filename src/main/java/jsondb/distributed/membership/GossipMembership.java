@@ -1,5 +1,6 @@
 package jsondb.distributed.membership;
 
+import jsondb.protocol.codec.Response;
 import jsondb.protocol.wire.WireCodec;
 
 import java.io.IOException;
@@ -47,6 +48,9 @@ public class GossipMembership {
     private final AtomicLong ownGeneration = new AtomicLong(1);
     private final AtomicLong ownVersion    = new AtomicLong(0);
 
+    /** Seed addresses kept so the heartbeat can retry them if bootstrap failed. */
+    private volatile List<NodeAddress> seedNodes = List.of();
+
     private ScheduledExecutorService scheduler;
 
     // ---- Listener interface ----
@@ -89,13 +93,18 @@ public class GossipMembership {
         if (scheduler != null) scheduler.shutdownNow();
     }
 
-    /** Connect to seed nodes and exchange member tables synchronously (best-effort). */
+    /**
+     * Connect to seed nodes and exchange member tables synchronously (best-effort).
+     * Seeds are retained so the heartbeat loop can retry any that were unreachable
+     * at bootstrap time (e.g. the seed was still loading data and not yet listening).
+     */
     public void bootstrap(List<NodeAddress> seeds) {
+        this.seedNodes = seeds.stream()
+                .filter(s -> !s.id().equals(self.id()))
+                .collect(Collectors.toList());
         GossipMessage msg = buildMessage();
-        for (NodeAddress seed : seeds) {
-            if (!seed.id().equals(self.id())) {
-                sendGossip(seed, msg);
-            }
+        for (NodeAddress seed : this.seedNodes) {
+            sendGossip(seed, msg);
         }
     }
 
@@ -196,7 +205,16 @@ public class GossipMembership {
 
             GossipMessage msg = buildMessage();
 
-            // Select K random non-DEAD non-self peers
+            // Retry any seed that isn't yet ALIVE — handles the case where the seed's
+            // TCP port wasn't open when bootstrap() ran (e.g. seed was still loading data).
+            for (NodeAddress seed : seedNodes) {
+                NodeState state = members.get(seed.id());
+                if (state == null || state.getStatus() == NodeState.Status.DEAD) {
+                    sendGossip(seed, msg);
+                }
+            }
+
+            // Select K random non-DEAD non-self peers for normal fan-out
             List<String> candidates = members.keySet().stream()
                     .filter(id -> !id.equals(self.id())
                                && members.get(id).getStatus() != NodeState.Status.DEAD)
@@ -243,14 +261,25 @@ public class GossipMembership {
         return new GossipMessage(self.id(), entries);
     }
 
-    /** Opens a short-lived TCP connection, sends gossipSync, reads and discards ack. */
+    /** Opens a short-lived TCP connection, sends gossipSync, and merges the ack member table. */
     void sendGossip(NodeAddress target, GossipMessage msg) {
         try (Socket sock = new Socket()) {
             sock.connect(new InetSocketAddress(target.host(), target.port()), 2000);
             sock.setSoTimeout(2000);
             byte[] payload = msg.toRequestBytes("gossip-" + System.nanoTime());
             WireCodec.writePayload(sock.getOutputStream(), payload);
-            WireCodec.readPayload(sock.getInputStream()); // ack
+            byte[] ackBytes = WireCodec.readPayload(sock.getInputStream());
+            // The remote GossipHandler responds with its full member table — merge it so
+            // this node immediately learns about all peers the seed knows, eliminating the
+            // 1-second convergence window that causes QUORUM_FAILED on fast startups.
+            try {
+                Response ack = Response.decode(ackBytes);
+                if (ack.isOk() && ack.getBody() != null) {
+                    merge(GossipMessage.fromBody(ack.getBody()));
+                }
+            } catch (Exception e) {
+                LOG.fine("Gossip ack merge from " + target.id() + " failed: " + e.getMessage());
+            }
         } catch (IOException e) {
             LOG.fine("Gossip to " + target.id() + " failed: " + e.getMessage());
         }

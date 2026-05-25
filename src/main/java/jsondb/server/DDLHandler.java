@@ -87,11 +87,8 @@ public class DDLHandler {
         Set<String> names = db.listCollections();
         ArrayNode   arr   = MAPPER.createArrayNode();
         names.forEach(arr::add);
-
-        ObjectNode result = MAPPER.createObjectNode();
-        result.set("collections", arr);
-        result.put("count", names.size());
-        return Response.ok(request.getRequestId(), result);
+        // Return a plain JSON array so the UI can call data.map(name => ...)
+        return Response.ok(request.getRequestId(), arr);
     }
 
     // ---- Schema parsing ----

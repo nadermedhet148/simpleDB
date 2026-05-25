@@ -2,7 +2,8 @@ services:
   jsondb-1:
     build: .
     container_name: jsondb-1
-    command: ["--node-id", "jsondb-1:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data"]
+    command: ["--node-id", "jsondb-1:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data",
+              "--suspect-ms", "15000", "--dead-ms", "45000"]
     ports:
       - "5001:5001"
       - "8081:8080"
@@ -15,7 +16,8 @@ services:
   jsondb-2:
     build: .
     container_name: jsondb-2
-    command: ["--node-id", "jsondb-2:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data", "--seeds", "jsondb-1:5001"]
+    command: ["--node-id", "jsondb-2:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data", "--seeds", "jsondb-1:5001",
+              "--suspect-ms", "15000", "--dead-ms", "45000"]
     ports:
       - "5002:5001"
       - "8082:8080"
@@ -30,7 +32,8 @@ services:
   jsondb-3:
     build: .
     container_name: jsondb-3
-    command: ["--node-id", "jsondb-3:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data", "--seeds", "jsondb-1:5001"]
+    command: ["--node-id", "jsondb-3:5001", "--port", "5001", "--http-port", "8080", "--data-dir", "/app/data", "--seeds", "jsondb-1:5001",
+              "--suspect-ms", "15000", "--dead-ms", "45000"]
     ports:
       - "5003:5001"
       - "8083:8080"

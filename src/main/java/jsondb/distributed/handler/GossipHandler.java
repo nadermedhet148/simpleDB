@@ -42,6 +42,8 @@ public class GossipHandler {
 
     private ObjectNode buildMemberTableJson() {
         ObjectNode root    = MAPPER.createObjectNode();
+        // Include "from" so the receiver can parse this ack as a GossipMessage via fromBody()
+        root.put("from", membership.getSelf().id());
         ArrayNode  members = root.putArray("members");
         for (Map.Entry<String, NodeState> entry : membership.getMembersCopy().entrySet()) {
             ObjectNode m = members.addObject();

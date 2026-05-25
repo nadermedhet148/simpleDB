@@ -38,13 +38,18 @@ public class Request {
     /** Returns the document ID from the request body or filter, if present. */
     public String getDocumentId() {
         if (body == null) return null;
+        // For inserts: body is {"document": {"id": "..."}}
+        JsonNode document = body.get("document");
+        if (document != null && document.has("id") && !document.get("id").isNull()) {
+            return document.get("id").asText();
+        }
+        // Direct top-level id
         if (body.has("id") && !body.get("id").isNull()) {
             return body.get("id").asText();
         }
+        // For find/update/delete: body is {"filter": {"id": "..."}}
         JsonNode filter = body.get("filter");
         if (filter != null && filter.has("id") && !filter.get("id").isNull()) {
-            // Check for direct {id: "..."} or {$eq: {id: "..."}} etc.
-            // Simplified for Phase 5: only support top-level "id" in filter
             JsonNode idNode = filter.get("id");
             if (idNode.isObject() && idNode.has("$eq")) {
                 return idNode.get("$eq").asText();

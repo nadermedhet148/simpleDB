@@ -4,10 +4,12 @@ import jsondb.distributed.membership.NodeAddress;
 import jsondb.distributed.ring.ConsistentHashRing;
 
 /**
- * Determines which node owns a given collection.
+ * Determines which node(s) own a given document.
  *
- * Phase 3 strategy: hash the collection name — entire collection lives on one node.
- * Document-level partitioning (hash document id) is introduced in Phase 5.
+ * Phase 5 strategy: hash {@code collection + ":" + docId} — documents are spread
+ * across nodes by ID.  Writes and targeted reads use {@link #replicasOf} to find
+ * the replica set for a specific document.  Broad queries (no document ID) are
+ * handled via scatter-gather in {@link jsondb.distributed.replication.ReplicationCoordinator}.
  */
 public class PartitionRouter {
 

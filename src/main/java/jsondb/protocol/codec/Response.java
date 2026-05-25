@@ -79,6 +79,7 @@ public class Response {
 
     public String getStatus() { return status; }
     public String getErrorCode() { return errorCode; }
+    public String getErrorMessage() { return errorMessage; }
     public JsonNode getBody() { return body; }
     public String getRequestId() { return requestId; }
 

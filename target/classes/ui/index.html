@@ -453,16 +453,41 @@
                 const container = document.getElementById('metrics-container');
                 
                 let html = '';
+                const fmt = v => {
+                    if (typeof v !== 'number') return v;
+                    if (v > 1000000) return (v / 1000000).toFixed(1) + 'M';
+                    if (v > 1000) return (v / 1000).toFixed(1) + 'K';
+                    return v;
+                };
+
                 for (const [key, value] of Object.entries(data)) {
-                    let displayValue = value;
-                    if (typeof value === 'number') {
-                        if (value > 1000000) displayValue = (value / 1000000).toFixed(1) + 'M';
-                        else if (value > 1000) displayValue = (value / 1000).toFixed(1) + 'K';
+                    if (key === 'collectionMetrics') {
+                        for (const [name, coll] of Object.entries(value)) {
+                            html += `
+                                <div class="metric-card">
+                                    <div class="metric-label">COLL: ${name.toUpperCase()}</div>
+                                    <div class="metric-value">${fmt(coll.documentCount || 0)}</div>
+                                    <div class="metric-label" style="font-size: 0.6rem">DOCUMENTS</div>
+                                </div>
+                            `;
+                        }
+                        continue;
                     }
+                    if (key === 'replicationLag') {
+                        html += `
+                            <div class="metric-card" style="border-left: 4px solid ${value.totalPendingHints > 0 ? '#f59e0b' : '#10b981'}">
+                                <div class="metric-label">REPL LAG (HINTS)</div>
+                                <div class="metric-value">${fmt(value.totalPendingHints || 0)}</div>
+                            </div>
+                        `;
+                        continue;
+                    }
+                    if (typeof value === 'object' && value !== null) continue;
+
                     html += `
                         <div class="metric-card">
                             <div class="metric-label">${key.replace(/([A-Z])/g, ' $1').toUpperCase()}</div>
-                            <div class="metric-value">${displayValue}</div>
+                            <div class="metric-value">${fmt(value)}</div>
                         </div>
                     `;
                 }

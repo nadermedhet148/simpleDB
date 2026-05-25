@@ -17,7 +17,9 @@ Examples:
     # Read-heavy test, pre-seed 5000 docs
     python loadtest.py --mode find --seed-docs 5000 --workers 30
 
-    # 3-node cluster test (targets a single node, which forwards internally)
+    # 3-node cluster test — any entry node will spread load across all shards.
+    # Inserts are routed by document ID (Phase 5 doc-level partitioning), so
+    # all three nodes participate as primary + replica owners automatically.
     python loadtest.py --host localhost --port 8081 --workers 40 --duration 60
 """
 

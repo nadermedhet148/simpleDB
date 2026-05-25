@@ -5,8 +5,8 @@ jsondb/AbstractIntegrationTest$1.class
 jsondb/IndexTest$1.class
 jsondb/WalRecoveryTest$1.class
 jsondb/ClusterTest$2.class
-jsondb/SQLiteIntegrationTest.class
 jsondb/IntegrationTest.class
+jsondb/SQLiteIntegrationTest.class
 jsondb/core/query/generator/QueryGeneratorTest.class
 jsondb/IndexTest.class
 jsondb/ReplicationTest$1.class

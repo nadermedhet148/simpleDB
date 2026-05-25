@@ -16,6 +16,7 @@ import jsondb.server.DMLHandler;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.stream.Collectors;
 import java.util.logging.Logger;
 
 /**
@@ -70,15 +71,84 @@ public class ReplicationCoordinator {
 
     /**
      * Entry point for a DML write request (insert, update, delete) that needs replication.
+     *
+     * <p>Phase 5 routing rules:
+     * <ul>
+     *   <li>insert — always has a document-level ID; route to replicas of {@code collection:docId}.</li>
+     *   <li>update/delete with an {@code id} filter — route to replicas of {@code collection:docId}.</li>
+     *   <li>update/delete with a non-ID filter — scatter to ALL alive nodes; each shard runs the
+     *       filter over its local subset of documents and returns partial counts that are merged here.</li>
+     * </ul>
      */
     public Response handleReplicatedWrite(Request request) {
         String collection = request.getCollection();
-        String docId = request.getDocumentId();
-        List<NodeAddress> replicas = partitionRouter.replicasOf(collection, docId, replicationFactor);
+        String docId      = request.getDocumentId();
+        String op         = request.getOp();
 
-        // Prepare request for replication (add metadata for inserts)
+        // Non-ID update/delete: must fan out to every shard
+        if (docId == null && !"insert".equals(op)) {
+            return executeScatterWrite(request);
+        }
+
+        List<NodeAddress> replicas = partitionRouter.replicasOf(collection, docId, replicationFactor);
         Request preparedRequest = prepareForReplication(request);
         return executeQuorumWrite(preparedRequest, replicas);
+    }
+
+    /**
+     * Fans a write (update/delete without a specific document ID) out to every alive node.
+     * Each node runs the filter over its local shard and returns a partial count; results are
+     * summed and returned to the caller as if the operation ran on a single node.
+     */
+    private Response executeScatterWrite(Request request) {
+        List<NodeAddress> targets = membership != null ? membership.getAliveNodes() : List.of();
+        NodeAddress self = partitionRouter.getSelf();
+
+        if (targets.isEmpty()) {
+            return dmlHandler.handle(request.asForwarded());
+        }
+
+        List<CompletableFuture<Response>> futures = new ArrayList<>();
+        for (NodeAddress node : targets) {
+            Request fwd = request.asForwarded();
+            if (node.id().equals(self.id())) {
+                futures.add(CompletableFuture.supplyAsync(() -> dmlHandler.handle(fwd), replicationExecutor));
+            } else {
+                futures.add(CompletableFuture.supplyAsync(() -> forwarder.forward(node, fwd), replicationExecutor));
+            }
+        }
+
+        int totalMatched  = 0;
+        int totalModified = 0;
+        int totalDeleted  = 0;
+        long deadline = System.currentTimeMillis() + 5_000;
+
+        for (CompletableFuture<Response> future : futures) {
+            try {
+                long wait = deadline - System.currentTimeMillis();
+                Response resp = future.get(Math.max(1, wait), TimeUnit.MILLISECONDS);
+                if (resp != null) {
+                    Response decoded = resp.decoded();
+                    if (decoded.isOk() && decoded.getBody() != null) {
+                        totalMatched  += decoded.getBody().path("matchedCount").asInt(0);
+                        totalModified += decoded.getBody().path("modifiedCount").asInt(0);
+                        totalDeleted  += decoded.getBody().path("deletedCount").asInt(0);
+                    }
+                }
+            } catch (Exception e) {
+                LOG.warning("Scatter-write branch failed: " + e.getMessage());
+            }
+        }
+
+        String op = request.getOp();
+        ObjectNode responseBody = MAPPER.createObjectNode();
+        if ("update".equals(op)) {
+            responseBody.put("matchedCount",  totalMatched);
+            responseBody.put("modifiedCount", totalModified);
+        } else {
+            responseBody.put("deletedCount", totalDeleted);
+        }
+        return Response.ok(request.getRequestId(), responseBody);
     }
 
     /**
@@ -130,34 +200,38 @@ public class ReplicationCoordinator {
             }
         }
 
-        // Apply global sort/limit/offset if present in request body
-        JsonNode body = request.getBody();
-        if (body != null) {
-            // Very basic merging: deduplicate by id
-            Map<String, JsonNode> uniqueDocs = new HashMap<>();
-            for (JsonNode doc : allDocs) {
-                String id = doc.path("id").asText();
+        // Deduplicate by id across shards (a doc replicated to N nodes appears N times)
+        Map<String, JsonNode> uniqueDocs = new LinkedHashMap<>();
+        for (JsonNode doc : allDocs) {
+            String id = doc.path("id").asText(null);
+            if (id == null) continue;
+            JsonNode existing = uniqueDocs.get(id);
+            // Keep the highest-version copy (LWW — same logic as quorum read merge)
+            if (existing == null || isBetter(doc, existing)) {
                 uniqueDocs.put(id, doc);
             }
-            List<JsonNode> merged = new ArrayList<>(uniqueDocs.values());
-            
-            // TODO: In Phase 5c+, implement more robust sorting and pagination logic here
-            // For now, we return the merged deduplicated list
-            ArrayNode array = MAPPER.createArrayNode();
-            merged.forEach(array::add);
-            
-            ObjectNode responseBody = MAPPER.createObjectNode();
-            responseBody.set("documents", array);
-            responseBody.put("count", merged.size());
-            return Response.ok(request.getRequestId(), responseBody);
+        }
+        List<JsonNode> merged = new ArrayList<>(uniqueDocs.values());
+
+        // Apply global skip/limit so the client gets exactly what it asked for
+        JsonNode body = request.getBody();
+        if (body != null) {
+            int skip  = body.path("skip").asInt(0);
+            int limit = body.path("limit").asInt(0);
+            if (skip > 0) {
+                merged = merged.subList(Math.min(skip, merged.size()), merged.size());
+            }
+            if (limit > 0 && merged.size() > limit) {
+                merged = merged.subList(0, limit);
+            }
         }
 
         ArrayNode array = MAPPER.createArrayNode();
-        allDocs.forEach(array::add);
-        
+        merged.forEach(array::add);
+
         ObjectNode responseBody = MAPPER.createObjectNode();
         responseBody.set("documents", array);
-        responseBody.put("count", allDocs.size());
+        responseBody.put("count", merged.size());
         return Response.ok(request.getRequestId(), responseBody);
     }
 
@@ -248,12 +322,16 @@ public class ReplicationCoordinator {
     private Response executeQuorumRead(Request request, List<NodeAddress> replicas) {
         List<CompletableFuture<Response>> futures = new ArrayList<>();
         NodeAddress self = partitionRouter.getSelf();
+        // Must mark as forwarded so the receiving node routes directly to dmlHandler
+        // instead of triggering another quorum read, which would create a recursive
+        // cascade and exhaust the 5s deadline before responses can accumulate.
+        Request forwardedRequest = request.asForwarded();
 
         for (NodeAddress replica : replicas) {
             if (replica.id().equals(self.id())) {
                 futures.add(CompletableFuture.supplyAsync(() -> dmlHandler.handle(request), replicationExecutor));
             } else {
-                futures.add(CompletableFuture.supplyAsync(() -> forwarder.forward(replica, request), replicationExecutor));
+                futures.add(CompletableFuture.supplyAsync(() -> forwarder.forward(replica, forwardedRequest), replicationExecutor));
             }
         }
 

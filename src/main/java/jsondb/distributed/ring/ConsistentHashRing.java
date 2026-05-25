@@ -9,8 +9,10 @@ import java.util.*;
  * Consistent hash ring using MurmurHash3 (128-bit, lower 64 bits) and 150 virtual nodes per
  * physical node.
  *
- * <p>Partition key strategy for Phase 3: the collection name is used as the partition key, so an
- * entire collection lives on one node.
+ * <p>Partition key strategy (Phase 5): the key is {@code collection + ":" + docId} for
+ * document-level partitioning, so individual documents within the same collection are spread
+ * across nodes.  When no document ID is available (DDL, collection-level ops) the caller may
+ * pass just the collection name as the key.
  */
 public class ConsistentHashRing {
 

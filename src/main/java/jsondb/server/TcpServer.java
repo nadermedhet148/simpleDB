@@ -11,12 +11,23 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Accepts TCP connections and dispatches each to a {@link ConnectionHandler} thread.
+ * Accepts TCP connections and dispatches each to a {@link ConnectionHandler} on a
+ * virtual-thread executor (Java 21+).
+ *
+ * <p>Why virtual threads?  Each connection handler blocks while waiting for quorum
+ * replication forwards to remote nodes ({@link NodeForwarder}).  With a fixed thread
+ * pool those platform threads are occupied for the entire round-trip (up to 5 s each),
+ * which starves incoming forwarded requests on the same node — causing a distributed
+ * circular wait (deadlock) under moderate load.  Virtual threads are lightweight enough
+ * that one per connection is free: they block on IO without occupying a platform thread,
+ * so the server can always accept and process forwarded replication requests even while
+ * hundreds of client requests are in-flight.
  */
 public class TcpServer {
     private static final Logger LOG = Logger.getLogger(TcpServer.class.getName());
 
     private final int           port;
+    @SuppressWarnings("unused")   // kept for API compat; virtual threads ignore the count
     private final int           threadPoolSize;
     private final RequestRouter router;
 
@@ -32,10 +43,13 @@ public class TcpServer {
 
     public void start() throws IOException {
         serverSocket = new ServerSocket(port);
-        threadPool   = Executors.newFixedThreadPool(threadPoolSize);
+        // Virtual-thread-per-task: each accepted connection gets its own virtual thread.
+        // This prevents the fixed-pool deadlock where forwarding threads starve incoming
+        // replication-forwarded requests on the same port.
+        threadPool = Executors.newVirtualThreadPerTaskExecutor();
         running      = true;
 
-        LOG.info("JsonDB TCP server listening on port " + port);
+        LOG.info("JsonDB TCP server listening on port " + port + " (virtual-thread mode)");
 
         Thread acceptThread = new Thread(this::acceptLoop, "jsondb-acceptor");
         acceptThread.setDaemon(false);
